@@ -33,7 +33,6 @@ internal sealed class MainWindow : Form {
         using(var g=CreateGraphics())dpi=g.DpiX/96.0;
         MinimumSize=new Size(Math.Min(workArea.Width,P(870)),Math.Min(workArea.Height,P(520)));
         smallBounds=new Rectangle(workArea.X+workArea.Width/14,workArea.Y+workArea.Height/14,workArea.Width*6/7,workArea.Height*6/7);
-        toolsVisible=workArea.Width/dpi>=1260;
         header.BackColor=DeskUI.Navy;canvas.BackColor=DeskUI.Paper;
         Controls.Add(canvas);Controls.Add(header);
         title.Text=DeskUI.Name;title.ForeColor=Color.White;title.Font=DeskUI.FontPx(P(22),true);title.TextAlign=ContentAlignment.MiddleLeft;
@@ -65,12 +64,18 @@ internal sealed class MainWindow : Form {
         };
         tools.FillDraft=async text=>{
             var target=selected;
-            if(target==null || target.IsDisposed)throw new InvalidOperationException("请先选择要回复的账号。");
+            if(target==null || target.IsDisposed || !target.Visible)throw new InvalidOperationException("请先选择要回复的账号。");
             await target.Page.InsertTextAsync(text);
         };
         tools.SetAccounts(Accounts.Names);
         if(phones.Count>0)SelectPhone(phones[0]);LayoutAll();
-        canvas.Scrolled+=QueueVisible;
+        canvas.AddRequested+=AddAccount;
+        canvas.Scrolled+=delegate {
+            prev.Enabled=canvas.HasPrevious;nextCard.Enabled=canvas.HasNext;
+            var shown=canvas.VisiblePhones;
+            if((selected==null || !selected.Detached) && !shown.Contains(selected))SelectPhone(shown.FirstOrDefault());
+            QueueVisible();
+        };
         Shown+=(s,e)=>BeginInvoke((Action)StartVisible);
         clock.Interval=30000;clock.Tick+=(s,e)=>{foreach(Phone p in phones)p.UpdateStatus();};clock.Start();
         KeyPreview=true;KeyDown+=(s,e)=>{
@@ -84,6 +89,7 @@ internal sealed class MainWindow : Form {
     void Attach(string name){
         var p=new Phone(Accounts.Platform(name),name);
         p.Visible=false;phones.Add(p);canvas.Content.Controls.Add(p);p.Selected+=SelectPhone;
+        p.Page.GridWheel+=direction=>{if(focused==null && !p.Detached && canvas.VisiblePhones.Contains(p))canvas.Wheel(direction);};
         p.DockStateChanged+=delegate{if(p.Detached && focused==p)focused=null;PositionPhones();};
         p.Message+=(phone,t,b)=>tools.NewNotice(phone.Account,t,b);
         p.FocusRequested+=phone=>SetFocus(focused==phone?null:phone);
@@ -92,17 +98,17 @@ internal sealed class MainWindow : Form {
             try{Accounts.Remove(phone.Account);}catch(Exception ex){MessageBox.Show(ex.Message);return;}
             phone.RestoreDock();phones.Remove(phone);if(focused==phone)focused=null;
             if(selected==phone)selected=null;phone.Dispose();tools.SetAccounts(Accounts.Names);
-            PositionPhones();if(phones.Count>0)SelectPhone(phones[0]);StartVisible();
+            PositionPhones();StartVisible();
         };
     }
     void SetFocus(Phone phone){
         if(phone!=null && phone.Detached)phone.RestoreDock();
-        focused=phone;PositionPhones();
+        var previous=focused;focused=phone;PositionPhones();
+        if(phone==null && previous!=null && !previous.IsDisposed){canvas.Reveal(previous);SelectPhone(previous);}
         if(phone!=null)SelectPhone(phone);StartVisible();
     }
     void ScrollBy(int direction){
-        if(focused!=null)SetFocus(null);
-        canvas.SlideBy(direction*canvas.ClientSize.Width);
+        canvas.Turn(direction);
     }
     void QueueVisible(){
         if(startQueued||!IsHandleCreated||Disposing||IsDisposed)return;
@@ -123,8 +129,8 @@ internal sealed class MainWindow : Form {
     void SelectPhone(Phone p){
         if(selected==p)return;
         if(selected!=null && !selected.IsDisposed)selected.SetActive(false);
-        selected=p;p.SetActive(true);
-        if(p.Account!=null)tools.SelectAccount(p.Account);
+        selected=p;if(p!=null)p.SetActive(true);
+        tools.SelectAccount(p==null?null:p.Account);
     }
     void ToggleSize(){
         if(wide){Bounds=smallBounds;wide=false;}else{smallBounds=Bounds;workArea=Screen.FromControl(this).WorkingArea;Bounds=workArea;wide=true;}
@@ -156,10 +162,10 @@ internal sealed class MainWindow : Form {
         try{
             var visible=phones.Where(p=>!p.Detached&&(focused==null||p==focused)).ToList();
             foreach(var p in phones){
-                p.FocusedCard=p==focused;
+                p.SetPresentation(p==focused, dpi);
             }
-            canvas.SetPhones(visible,P(390),P(844)+P(32)+P(28)+P(32));
-            prev.Enabled=nextCard.Enabled=canvas.CanSlide;
+            canvas.SetPhones(visible,focused!=null,P(5));
+            prev.Enabled=canvas.HasPrevious;nextCard.Enabled=canvas.HasNext;
         }finally{arranging=false;}
         QueueVisible();
     }

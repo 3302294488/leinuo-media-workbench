@@ -15,7 +15,7 @@ internal sealed class Phone : UserControl {
     internal event Action<Phone> Selected;
     internal event Action DockStateChanged;
     internal event Action<Phone,string,string> Message;
-    readonly Button accounts,refresh,pin,more;
+    readonly Button accounts,refresh,pin,more,expand;
     readonly Label status=new Label();
     readonly ToolTip tips=new ToolTip();
     readonly Dictionary<Control,Font> sizedFonts=new Dictionary<Control,Font>();
@@ -30,6 +30,7 @@ internal sealed class Phone : UserControl {
     internal bool FocusedCard, Started;
     string route="Home";
     int fontDpi;
+    float displayScale=1f;
     string lastStatus="准备打开";
 
     internal Phone(string platform,string account){
@@ -40,12 +41,13 @@ internal sealed class Phone : UserControl {
         accounts.TextAlign=ContentAlignment.MiddleLeft;
         refresh=DeskUI.Button("刷新",(s,e)=>{SelectMe();if(lastStatus.Contains("失败") || lastStatus.Contains("错误") || lastStatus.Contains("异常"))Navigate(route);else Page.ReloadPage();},true);
         pin=DeskUI.Button("弹出",(s,e)=>TogglePin(),true);
+        expand=DeskUI.Button("展开",(s,e)=>{if(FocusRequested!=null)FocusRequested(this);},true);
         more=DeskUI.Button("···",(s,e)=>ShowMenu(),true);
         tips.SetToolTip(accounts,"账号管理");
         tips.SetToolTip(pin,"独立显示这个账号，再点一次收回");
         tips.SetToolTip(more,"聚焦、静音、通知和移除");
         status.ForeColor=Color.FromArgb(211,221,240);status.BackColor=DeskUI.Dark;status.AutoEllipsis=true;status.TextAlign=ContentAlignment.MiddleLeft;
-        body.BackColor=DeskUI.Dark;body.Controls.Add(Page);body.Controls.Add(status);body.Controls.Add(refresh);body.Controls.Add(pin);body.Controls.Add(more);
+        body.BackColor=DeskUI.Dark;body.Controls.Add(Page);body.Controls.Add(status);body.Controls.Add(refresh);body.Controls.Add(pin);body.Controls.Add(more);body.Controls.Add(expand);
         for(int i=0;i<3;i++){string v=views[i];string label=new[]{"首页","消息","数据"}[i];
             if(Platform=="抖音"&&i==0)label="创作者中心";
             if(Platform=="抖音"&&i==1)label="评论";
@@ -66,7 +68,7 @@ internal sealed class Phone : UserControl {
     void ShowMenu(){
         SelectMe();
         var menu=new ContextMenuStrip();var entry=Accounts.Get(Account);
-        menu.Items.Add(FocusedCard?"返回并排":"单屏聚焦",null,(s,e)=>{if(FocusRequested!=null)FocusRequested(this);});
+        menu.Items.Add(FocusedCard?"返回总览":"展开账号",null,(s,e)=>{if(FocusRequested!=null)FocusRequested(this);});
         menu.Items.Add(Detached?"收回窗口":"单独弹出",null,(s,e)=>TogglePin());
         menu.Items.Add(entry.Muted?"取消静音":"静音",null,(s,e)=>{try{Accounts.Toggle(Account,true);Page.SetMuted(Accounts.Get(Account).Muted);}catch(Exception ex){MessageBox.Show(ex.Message);}});
         menu.Items.Add(entry.Notify?"关闭通知":"启用通知",null,(s,e)=>{try{Accounts.Toggle(Account,false);}catch(Exception ex){MessageBox.Show(ex.Message);}});
@@ -103,6 +105,13 @@ internal sealed class Phone : UserControl {
         form.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Escape)form.Close();}; form.Show(owner);if(changed!=null)changed();
     }
     internal void RestoreDock(){if(floating!=null)floating.Close();}
+    internal void SetPresentation(bool focused,double scale){
+        FocusedCard=focused;displayScale=(float)scale;
+        expand.Text=focused?"收起":"展开";
+        expand.Visible=!Detached;
+        Page.SetGridMode(!focused && !Detached);
+        Arrange();
+    }
     [DllImport("user32")] static extern bool ReleaseCapture();
     [DllImport("user32")] static extern IntPtr SendMessage(IntPtr h,int msg,IntPtr a,IntPtr b);
     void DragFloat(object sender,MouseEventArgs e){if(floating!=null&&e.Button==MouseButtons.Left){ReleaseCapture();SendMessage(floating.Handle,0xA1,new IntPtr(2),IntPtr.Zero);}}
@@ -110,7 +119,7 @@ internal sealed class Phone : UserControl {
     internal void Arrange(){
         if(Width<50||Height<100)return;
         int w=ClientSize.Width, h=ClientSize.Height;
-        float scale=w/390f;
+        float scale=displayScale;
         int dpi=(int)Math.Round(scale*96);
         int caption=(int)Math.Round(32*scale), top=(int)Math.Round(28*scale), bottom=(int)Math.Round(32*scale);
         int badgeSize=(int)Math.Round(22*scale);
@@ -122,6 +131,7 @@ internal sealed class Phone : UserControl {
         int right=w;
         more.SetBounds(right-dots,0,dots,top);right-=dots;
         pin.SetBounds(right-controlW,0,controlW,top);right-=controlW;
+        if(!Detached){expand.SetBounds(right-controlW,0,controlW,top);right-=controlW;}
         refresh.SetBounds(right-controlW,0,controlW,top);right-=controlW;
         status.SetBounds(4,0,Math.Max(1,right-4),top);
         int navY=Math.Max(top+1,body.ClientSize.Height-bottom);
@@ -130,7 +140,7 @@ internal sealed class Phone : UserControl {
         for(int i=0;i<links;i++)nav[i].SetBounds(w*i/links,navY,w*(i+1)/links-w*i/links,bottom);
         if(fontDpi!=dpi){
             fontDpi=dpi;
-            foreach(var c in new Control[]{status,refresh,pin,more,nav[0],nav[1],nav[2],accounts}){
+            foreach(var c in new Control[]{status,refresh,pin,more,expand,nav[0],nav[1],nav[2],accounts}){
                 Font old; sizedFonts.TryGetValue(c,out old);
                 var font=DeskUI.FontPx((c==accounts?16:13)*scale,c==accounts);
                 c.Font=font;sizedFonts[c]=font;if(old!=null)old.Dispose();

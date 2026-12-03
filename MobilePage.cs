@@ -18,6 +18,24 @@ public class MobilePage : Panel
     private string directory, homeUrl, lastUnreadTitle;
     private int generation;
     private bool browserReady;
+    private bool gridMode = true;
+    private static readonly Lazy<string> GridInput = new Lazy<string>(() => {
+        using (var stream = typeof(MobilePage).Assembly.GetManifestResourceStream("GridInput.js"))
+        using (var reader = new StreamReader(stream)) return reader.ReadToEnd();
+    });
+    internal event Action<int> GridWheel;
+
+    internal void SetGridMode(bool value)
+    {
+        if (gridMode == value) return;
+        gridMode = value;
+        if (browserReady) SendGridMode(view);
+    }
+
+    private void SendGridMode(WebView2 browser)
+    {
+        if (Current(browser)) browser.CoreWebView2.PostWebMessageAsString(gridMode ? "grid-lock" : "grid-unlock");
+    }
 
     public event Action<string,string> Notice;
     public event Action<string> Status;
@@ -72,6 +90,17 @@ public class MobilePage : Panel
             if (!Current(browser)) return;
             environment = env;
             Connect(browser, account);
+            var core = browser.CoreWebView2;
+            core.Settings.IsWebMessageEnabled = true;
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(GridInput.Value);
+            if (!Current(browser)) return;
+            core.DOMContentLoaded += delegate { SendGridMode(browser); };
+            core.WebMessageReceived += delegate(object sender, CoreWebView2WebMessageReceivedEventArgs e) {
+                if (!gridMode || !Current(browser) || !browser.Visible || GridWheel == null) return;
+                string message = e.WebMessageAsJson;
+                if (message == "\"grid-next\"") GridWheel(1);
+                else if (message == "\"grid-previous\"") GridWheel(-1);
+            };
             browserReady = true;
             if (Current(browser)) browser.CoreWebView2.Navigate(url);
         }

@@ -4,95 +4,84 @@ using System.Linq;
 using System.Windows.Forms;
 
 internal sealed class AccountStrip : Panel {
-    internal readonly Panel Content=new Panel();
-    readonly HScrollBar horizontal=new HScrollBar();
-    readonly VScrollBar vertical=new VScrollBar();
-    readonly Timer glide=new Timer{Interval=16};
-    System.Collections.Generic.IList<Phone> phones=new Phone[0];
-    readonly System.Collections.Generic.HashSet<Phone> visible=new System.Collections.Generic.HashSet<Phone>();
-    int cardWidth=390,cardHeight=936,targetX,targetY;
-    bool setting;
-    internal event Action Scrolled;
-    internal bool CanSlide {get{return horizontal.Maximum-horizontal.LargeChange+1>0;}}
-    internal Phone[] VisiblePhones {get{return visible.ToArray();}}
-    internal AccountStrip(){
-        Controls.Add(Content);Controls.Add(horizontal);Controls.Add(vertical);
-        horizontal.ValueChanged+=delegate{if(!setting)Place();};
-        vertical.ValueChanged+=delegate{if(!setting)Place();};
-        horizontal.Scroll+=delegate{glide.Stop();};vertical.Scroll+=delegate{glide.Stop();};
-        glide.Tick+=delegate{
-            setting=true;
-            try{horizontal.Value=Advance(horizontal.Value,targetX);vertical.Value=Advance(vertical.Value,targetY);}
-            finally{setting=false;}
-            Place();
-            if(horizontal.Value==targetX && vertical.Value==targetY)glide.Stop();
-        };
+    internal readonly Panel Content = new Panel { Dock = DockStyle.Fill };
+    internal readonly Button AddTile;
+    const int Columns = 3, Rows = 2, Capacity = Columns * Rows;
+    System.Collections.Generic.IList<Phone> phones = new Phone[0];
+    Phone[] visible = new Phone[0];
+    int page, gap = 6;
+    long lastWheel;
+    bool expanded;
+    internal event Action Scrolled, AddRequested;
+    internal bool HasPrevious { get { return !expanded && page > 0; } }
+    internal bool HasNext { get { return !expanded && page < phones.Count / Capacity; } }
+    internal Phone[] VisiblePhones { get { return visible; } }
+
+    internal AccountStrip() {
+        Controls.Add(Content);
+        AddTile = DeskUI.Button("＋  新增账号", delegate { if (AddRequested != null) AddRequested(); });
+        AddTile.AccessibleName = "新增账号";
+        AddTile.BackColor = Color.White;
+        AddTile.ForeColor = DeskUI.Accent;
+        AddTile.FlatAppearance.BorderSize = 1;
+        AddTile.FlatAppearance.BorderColor = Color.FromArgb(192, 202, 220);
+        Content.Controls.Add(AddTile);
     }
-    static int Advance(int value,int goal){
-        int distance=goal-value;
-        return value+Math.Sign(distance)*Math.Min(Math.Abs(distance),Math.Max(2,(int)Math.Ceiling(Math.Abs(distance)*0.3)));
-    }
-    static void Range(ScrollBar bar,int total,int span){
-        span=Math.Max(1,span);total=Math.Max(span,total);
-        int value=Math.Min(bar.Value,total-span);
-        bar.Maximum=total-1;bar.LargeChange=span;bar.SmallChange=Math.Max(1,span/8);
-        bar.Value=value;
-    }
-    internal void SetPhones(System.Collections.Generic.IList<Phone> list,int width,int height){
-        glide.Stop();phones=list;cardWidth=width;cardHeight=height;
-        int totalWidth=phones.Count*width,totalHeight=phones.Count==0?0:height;
-        int w=ClientSize.Width,h=ClientSize.Height;
-        bool y=totalHeight>h;
-        bool x=totalWidth>w-(y?SystemInformation.VerticalScrollBarWidth:0);
-        y=totalHeight>h-(x?SystemInformation.HorizontalScrollBarHeight:0);
-        w=Math.Max(1,w-(y?SystemInformation.VerticalScrollBarWidth:0));
-        h=Math.Max(1,h-(x?SystemInformation.HorizontalScrollBarHeight:0));
-        setting=true;
-        try{
-            horizontal.Visible=x;vertical.Visible=y;
-            horizontal.SetBounds(0,h,w,SystemInformation.HorizontalScrollBarHeight);
-            vertical.SetBounds(w,0,SystemInformation.VerticalScrollBarWidth,h);
-            Range(horizontal,totalWidth,w);Range(vertical,totalHeight,h);
-            Content.SetBounds(0,0,w,h);
-        }finally{setting=false;}
+
+    internal void SetPhones(System.Collections.Generic.IList<Phone> list, bool single, int spacing) {
+        phones = list; expanded = single; gap = Math.Max(1, spacing);
+        if (!single) page = Math.Min(page, phones.Count / Capacity);
         Place();
     }
-    void Place(){
-        int offset=horizontal.Value, first=offset/cardWidth;
-        int end=Math.Min(phones.Count,(offset+Content.Width+cardWidth-1)/cardWidth);
-        var next=new System.Collections.Generic.HashSet<Phone>();
-        for(int i=first;i<end;i++)next.Add(phones[i]);
+
+    Rectangle Cell(int slot) {
+        if (expanded) return Content.ClientRectangle;
+        int col = slot % Columns, row = slot / Columns;
+        int width = Math.Max(0, Content.ClientSize.Width - (Columns + 1) * gap);
+        int height = Math.Max(0, Content.ClientSize.Height - (Rows + 1) * gap);
+        return new Rectangle((col+1)*gap + width*col/Columns, (row+1)*gap + height*row/Rows,
+            width*(col+1)/Columns - width*col/Columns, height*(row+1)/Rows - height*row/Rows);
+    }
+
+    void Place() {
+        int start = expanded ? 0 : page * Capacity;
+        var next = phones.Skip(start).Take(expanded ? 1 : Capacity).ToArray();
         Content.SuspendLayout();
-        try{
-            foreach(var old in visible)if(!old.IsDisposed && !old.Detached && !next.Contains(old))old.Visible=false;
-            visible.Clear();
-            for(int i=first;i<end;i++){
-                var phone=phones[i];phone.SetBounds(i*cardWidth-offset,-vertical.Value,cardWidth,cardHeight);
-                phone.Visible=true;visible.Add(phone);
+        try {
+            foreach (var old in visible)
+                if (!old.IsDisposed && !old.Detached && !next.Contains(old)) old.Visible = false;
+            visible = next;
+            for (int i = 0; i < next.Length; i++) {
+                next[i].Bounds = Cell(i);
+                next[i].Visible = true;
             }
-        }finally{Content.ResumeLayout(false);}
-        if(Scrolled!=null)Scrolled();
+            bool showAdd = !expanded && next.Length < Capacity;
+            if (showAdd) AddTile.Bounds = Cell(next.Length);
+            AddTile.Visible = showAdd;
+        } finally { Content.ResumeLayout(false); }
+        if (Scrolled != null) Scrolled();
     }
-    internal void Reveal(Phone phone){
-        int index=phones.IndexOf(phone);if(index<0)return;
-        glide.Stop();int left=index*cardWidth;
-        int offset=Math.Max(left+Math.Min(cardWidth,Content.Width)-Content.Width,Math.Min(left,horizontal.Value));
-        horizontal.Value=Bound(horizontal,offset);
+
+    internal void Reveal(Phone phone) {
+        int index = phones.IndexOf(phone);
+        if (!expanded && index >= 0 && page != index / Capacity) { page = index / Capacity; Place(); }
     }
-    static int Bound(ScrollBar bar,int value){return Math.Max(0,Math.Min(bar.Maximum-bar.LargeChange+1,value));}
-    void Slide(int dx,int dy){
-        targetX=Bound(horizontal,(glide.Enabled?targetX:horizontal.Value)+dx);
-        targetY=Bound(vertical,(glide.Enabled?targetY:vertical.Value)+dy);glide.Start();
+
+    internal void Turn(int direction) {
+        if (direction < 0 ? !HasPrevious : !HasNext) return;
+        page += Math.Sign(direction); Place();
     }
-    internal void SlideBy(int delta){Slide(delta,0);}
-    protected override void OnMouseWheel(MouseEventArgs e){
-        if((ModifierKeys&Keys.Shift)!=0)Slide(-e.Delta,0);else Slide(0,-e.Delta);
+
+    internal void Wheel(int direction) {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool newGesture = now - lastWheel > System.Diagnostics.Stopwatch.Frequency / 5;
+        lastWheel = now;
+        if (newGesture) Turn(direction);
     }
-    protected override void WndProc(ref Message m){
-        if(m.Msg==0x020E){SlideBy((short)((long)m.WParam>>16));return;}
-        base.WndProc(ref m);
+
+    protected override void OnMouseWheel(MouseEventArgs e) {
+        if (e.Delta != 0) Wheel(-Math.Sign(e.Delta));
     }
-    protected override void Dispose(bool disposing){if(disposing)glide.Dispose();base.Dispose(disposing);}
 }
 internal sealed class AddAccountDialog : Form {
     readonly ComboBox site=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};

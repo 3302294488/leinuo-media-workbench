@@ -246,7 +246,9 @@ public sealed class DeskTools : UserControl
         RefreshCards();
     }
     public void SelectAccount(string account) {
-        if(String.IsNullOrWhiteSpace(account))return;
+        if(String.IsNullOrWhiteSpace(account)){
+            active=null;current.Text="请选择账号";replyAssistant.SetAccount(null,null);RefreshCards();return;
+        }
         active=account; accounts.Add(account);current.Text=account;
         if(Accounts.Names.Contains(account))replyAssistant.SetAccount(account,Accounts.Platform(account));
         RefreshCards();
