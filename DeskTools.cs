@@ -59,7 +59,9 @@ public sealed class DeskTools : UserControl
     bool readonlyStore, cardsDirty=true;
     Store store;
     public Action<string,string> Go;
-    public Action<string> Insert;
+    readonly AssistantPanel replyAssistant;
+    public Func<string,System.Threading.Tasks.Task> FillDraft;
+    public void OpenAssistant(){ShowTab(3);}
 
     public DeskTools(string localStorePath)
     {
@@ -90,7 +92,7 @@ public sealed class DeskTools : UserControl
         heading.Controls.Add(Btn("首页", delegate { Navigate(active,"Home"); }),1,0);
         Put(shell, heading, 44);
         var bar = Row(1,1,1,1);
-        string[] captions = {"话术","通知","手记","AI 对话"};
+        string[] captions = {"话术","通知","手记","AI 回复"};
         for(int i=0;i<captions.Length;i++) {
             int page = i;
             var b=Btn(captions[i],delegate { ShowTab(page); });
@@ -110,11 +112,15 @@ public sealed class DeskTools : UserControl
         BuildData();
         var assistant=new Panel {Dock=DockStyle.Fill,BackColor=Paper};
         pages.Add(assistant);content.Controls.Add(assistant);
-        assistant.Controls.Add(new AssistantPanel(Path.GetDirectoryName(storeFile)));
+        replyAssistant=new AssistantPanel(Path.GetDirectoryName(storeFile),text=>{
+            if(FillDraft==null)throw new InvalidOperationException("请先选中账号的回复输入框。");
+            return FillDraft(text);
+        });
+        assistant.Controls.Add(replyAssistant);
         RefreshReplies(0);
         RefreshAlerts(0);
         SelectAccount(active);
-        ShowTab(0);
+        OpenAssistant();
     }
 
     int U(int value) { return (int)Math.Round(value * Font.Height / 17.0); }
@@ -235,13 +241,15 @@ public sealed class DeskTools : UserControl
     }
     public void SetAccounts(IEnumerable<string> list) {
         if(list==null)return;
-        accounts.Clear();if(!list.Contains(active)){active=null;current.Text="请选择账号";}
+        accounts.Clear();if(!list.Contains(active)){active=null;current.Text="请选择账号";replyAssistant.SetAccount(null,null);}
         foreach(string name in list) if(!String.IsNullOrWhiteSpace(name)) accounts.Add(name);
         RefreshCards();
     }
     public void SelectAccount(string account) {
         if(String.IsNullOrWhiteSpace(account))return;
-        active=account; accounts.Add(account);current.Text=account;RefreshCards();
+        active=account; accounts.Add(account);current.Text=account;
+        if(Accounts.Names.Contains(account))replyAssistant.SetAccount(account,Accounts.Platform(account));
+        RefreshCards();
     }
     void Navigate(string account,string target) {if(Go!=null)Go(account,target);}
     void BuildReplies(){
@@ -278,7 +286,8 @@ public sealed class DeskTools : UserControl
         if(MessageBox.Show(this,"删除「"+((Reply)replies.SelectedItem).Title+"」？","删除话术",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
         if(Commit(s=>s.Replies.RemoveAt(idx)))RefreshReplies(idx);
     }
-    void InsertSelected(){var r=replies.SelectedItem as Reply;if(r!=null && Insert!=null)Insert(r.Body);}
+    async void InsertSelected(){var r=replies.SelectedItem as Reply;if(r==null||FillDraft==null)return;
+        try{await FillDraft(r.Body);feedback.Text="已填入当前账号。";}catch(Exception ex){feedback.Text=ex.Message;}}
 
     void BuildAlerts(){
         var s=NewPage();Put(s,Caption("各账号的网站通知",true),36);

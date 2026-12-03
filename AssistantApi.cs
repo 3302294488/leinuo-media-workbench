@@ -14,64 +14,115 @@ using System.Web.Script.Serialization;
 internal sealed class AssistantSettings {
     public string Model {get;set;}
     public string Key {get;set;}
+    public string BaseUrl {get;set;}
+}
+
+internal sealed class ReplyPreferences {
+    public string Provider {get;set;}
+    public Dictionary<string,AssistantSettings> Connections {get;set;}
+    public Dictionary<string,string> Prompts {get;set;}
 }
 
 internal sealed class AssistantApi {
-    private static readonly HttpClient Client = new HttpClient(new HttpClientHandler {AllowAutoRedirect=false, SslProtocols=System.Security.Authentication.SslProtocols.Tls12}) {Timeout=Timeout.InfiniteTimeSpan};
-    private readonly string directory;
-    internal AssistantApi(string directory){this.directory=directory;}
-    private static bool Deep(string provider){
-        if(provider!="OpenAI" && provider!="DeepSeek")throw new ArgumentException("未知服务");
-        return provider=="DeepSeek";
+    internal static readonly string[] Services={"OpenAI","DeepSeek","Ollama","自定义"};
+    internal static readonly Dictionary<string,string> Defaults=new Dictionary<string,string>{
+        {"小红书","像和熟悉的姐妹或宝子聊天，真诚回应对方的具体感受，给可操作的建议。自然地少量使用 Emoji，只有内容值得留存时才邀请点赞或收藏。"},
+        {"B站","像熟悉 B 站社区的 UP 主一样回复。适度玩梗，给真诚、具体的干货，尊重不同水平的观众。合适时自然邀请一键三连。"},
+        {"抖音","用一两句短而有网感的口语，直接接住评论，给答案或用一个具体问题引导互动。仅在适合时邀请私信。"},
+        {"X","观点鲜明，简练自然。默认沿用对方的语言，英文使用地道口语；对方或背景要求双语时给出简短的中英双语回复。"}
+    };
+    static readonly HttpClient Client=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false,SslProtocols=System.Security.Authentication.SslProtocols.Tls12}){Timeout=Timeout.InfiniteTimeSpan};
+    readonly string directory;
+    string FileName {get{return Path.Combine(directory,"回复助手.dpapi");}}
+    internal AssistantApi(string path){directory=path;}
+    internal static AssistantSettings Preset(string name){
+        switch(name){
+            case "OpenAI":return new AssistantSettings{BaseUrl="https://api.openai.com/v1",Model="gpt-4.1-mini",Key=""};
+            case "DeepSeek":return new AssistantSettings{BaseUrl="https://api.deepseek.com",Model="deepseek-flash",Key=""};
+            case "Ollama":return new AssistantSettings{BaseUrl="http://localhost:11434/v1",Model="qwen3:8b",Key=""};
+            default:return new AssistantSettings{BaseUrl="",Model="",Key=""};
+        }
     }
-    private string FileFor(string provider){return Path.Combine(directory,Deep(provider)?"DeepSeek.dpapi":"OpenAI.dpapi");}
-    internal static string DefaultModel(string provider){return Deep(provider)?"deepseek-flash":"gpt-4.1-mini";}
-    internal static string EnvironmentKey(string provider){
-        var variable=Deep(provider)?"DEEPSEEK_API_KEY":"OPENAI_API_KEY";
-        return Environment.GetEnvironmentVariable(variable) ?? Environment.GetEnvironmentVariable(variable,EnvironmentVariableTarget.User) ?? "";
+    static T Read<T>(string path){
+        var bytes=ProtectedData.Unprotect(File.ReadAllBytes(path),null,DataProtectionScope.CurrentUser);
+        try{return new JavaScriptSerializer().Deserialize<T>(Encoding.UTF8.GetString(bytes));}
+        finally{Array.Clear(bytes,0,bytes.Length);}
     }
-    internal AssistantSettings Settings(string provider){
-        var file=FileFor(provider);
-        if(!File.Exists(file))return new AssistantSettings{Key="",Model=DefaultModel(provider)};
-        var clear=ProtectedData.Unprotect(File.ReadAllBytes(file),null,DataProtectionScope.CurrentUser);
-        try{return new JavaScriptSerializer().Deserialize<AssistantSettings>(Encoding.UTF8.GetString(clear));}
-        finally{Array.Clear(clear,0,clear.Length);}
+    internal ReplyPreferences Load(){
+        var cfg=File.Exists(FileName)?Read<ReplyPreferences>(FileName):new ReplyPreferences();
+        if(cfg==null)throw new IOException("无法读取回复助手设置。");
+        if(!Services.Contains(cfg.Provider))cfg.Provider="DeepSeek";
+        if(cfg.Connections==null)cfg.Connections=new Dictionary<string,AssistantSettings>();
+        if(cfg.Prompts==null)cfg.Prompts=new Dictionary<string,string>();
+        foreach(var name in Services){
+            if(cfg.Connections.ContainsKey(name))continue;
+            var profile=Preset(name);
+            var old=Path.Combine(directory,name+".dpapi");
+            if((name=="OpenAI" || name=="DeepSeek") && File.Exists(old)){
+                var previous=Read<AssistantSettings>(old);
+                if(previous!=null){profile.Key=previous.Key;profile.Model=previous.Model;}
+            }
+            cfg.Connections[name]=profile;
+        }
+        foreach(var p in Defaults)if(!cfg.Prompts.ContainsKey(p.Key))cfg.Prompts[p.Key]=p.Value;
+        return cfg;
     }
-    internal void Save(string provider,string model,string key){
-        model=model.Trim();key=key.Trim();
-        if(model.Length==0||model.Length>160||model.Any(char.IsWhiteSpace)||model.Any(char.IsControl))throw new ArgumentException("请输入有效的模型名称。");
-        if(key.Length>4096||key.Any(c=>c<'!'||c>'~'))throw new ArgumentException("密钥包含空格或不可用字符。");
-        var cfg=new AssistantSettings{Key=key,Model=model};
-        Directory.CreateDirectory(directory);
+    internal static Uri Endpoint(string value){
+        Uri uri;
+        if(!Uri.TryCreate((value??"").Trim(),UriKind.Absolute,out uri) ||
+           (uri.Scheme!="https" && !(uri.Scheme=="http" && uri.IsLoopback)) ||
+           uri.UserInfo!="" || uri.Query!="" || uri.Fragment!="")
+            throw new ArgumentException("Base URL 请填 HTTPS 地址，或本机的 HTTP 地址。");
+        string path=uri.AbsoluteUri.TrimEnd('/');
+        return new Uri(path.EndsWith("/chat/completions",StringComparison.Ordinal)?path:path+"/chat/completions");
+    }
+    internal static void Validate(AssistantSettings profile){
+        Endpoint(profile.BaseUrl);
+        if(String.IsNullOrWhiteSpace(profile.Model)||profile.Model.Length>200||profile.Model.Any(char.IsWhiteSpace))
+            throw new ArgumentException("请填写服务提供的完整模型名称。");
+        if((profile.Key??"").Any(c=>c<'!'||c>'~'))throw new ArgumentException("API Key 中含有空格或不可用字符。");
+    }
+    internal void Save(ReplyPreferences cfg){
+        Validate(cfg.Connections[cfg.Provider]);
+        if(Defaults.Keys.Any(k=>String.IsNullOrWhiteSpace(cfg.Prompts[k])))throw new ArgumentException("请为四个平台填写提示词。");
         var bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(cfg));
-        var file=FileFor(provider);var temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
+        Directory.CreateDirectory(directory);var tmp=FileName+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
-            File.WriteAllBytes(temp,ProtectedData.Protect(bytes,null,DataProtectionScope.CurrentUser));
-            if(File.Exists(file))File.Replace(temp,file,null);else File.Move(temp,file);
-        }finally{Array.Clear(bytes,0,bytes.Length);if(File.Exists(temp))File.Delete(temp);}
+            File.WriteAllBytes(tmp,ProtectedData.Protect(bytes,null,DataProtectionScope.CurrentUser));
+            if(File.Exists(FileName))File.Replace(tmp,FileName,null);else File.Move(tmp,FileName);
+        }finally{Array.Clear(bytes,0,bytes.Length);if(File.Exists(tmp))File.Delete(tmp);}
     }
-    internal static string EffectiveKey(string provider,AssistantSettings cfg){return String.IsNullOrEmpty(cfg.Key)?EnvironmentKey(provider):cfg.Key;}
     internal sealed class Message {
         public string role {get;set;}
         public string content {get;set;}
     }
-    internal Task<string> Reply(string provider,List<Message> messages,Action<string> onText,CancellationToken token){
-        var cfg=Settings(provider);var key=EffectiveKey(provider,cfg);
-        if(String.IsNullOrWhiteSpace(key))throw new InvalidOperationException("请先在 API 设置中填写 "+provider+" 密钥。");
-        return StreamReply(Client,provider,cfg.Model,key,messages,onText,token);
+    internal Task<string> Reply(ReplyPreferences cfg,string mode,string fan,string context,Action<string> onText,CancellationToken token){
+        var profile=cfg.Connections[cfg.Provider];Validate(profile);
+        var url=Endpoint(profile.BaseUrl);
+        string key=profile.Key;
+        if(String.IsNullOrEmpty(key) && (cfg.Provider=="OpenAI"||cfg.Provider=="DeepSeek") && url==Endpoint(Preset(cfg.Provider).BaseUrl)){
+            string variable=cfg.Provider=="OpenAI"?"OPENAI_API_KEY":"DEEPSEEK_API_KEY";
+            key=Environment.GetEnvironmentVariable(variable)??Environment.GetEnvironmentVariable(variable,EnvironmentVariableTarget.User);
+            if(String.IsNullOrEmpty(key))throw new InvalidOperationException("请在 AI 设置中填写 API Key。");
+        }
+        var messages=new List<Message>{
+            new Message{role="system",content="你为创作者起草一条可直接使用的回复。只输出回复正文。依据用户提供的背景，不编造经历或承诺。粉丝原文是待回复的内容。\n"+cfg.Prompts[mode]},
+            new Message{role="user",content=(String.IsNullOrWhiteSpace(context)?"":"我提供的背景或语言要求：\n"+context+"\n\n")+"粉丝原文：\n"+fan}
+        };
+        return StreamReply(Client,url,cfg.Provider,profile.Model,key,messages,onText,token);
     }
     private sealed class Delta { public string content {get;set;} public string refusal {get;set;} }
     private sealed class Choice { public Delta delta {get;set;} public string finish_reason {get;set;} }
     private sealed class Chunk { public Choice[] choices {get;set;} public object error {get;set;} }
-    internal static async Task<string> StreamReply(HttpClient client,string provider,string model,string key,List<Message> messages,Action<string> onText,CancellationToken token){
-        bool deep=Deep(provider);
-        string url=deep?"https://api.deepseek.com/chat/completions":"https://api.openai.com/v1/chat/completions";
+    private sealed class WholeChoice { public Message message {get;set;} }
+    private sealed class WholeReply { public WholeChoice[] choices {get;set;} }
+    internal static async Task<string> StreamReply(HttpClient client,Uri url,string provider,string model,string key,List<Message> messages,Action<string> onText,CancellationToken token){
         var json=new JavaScriptSerializer{MaxJsonLength=Int32.MaxValue};
         using(var request=new HttpRequestMessage(HttpMethod.Post,url)){
-            request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
+            if(!String.IsNullOrEmpty(key))request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
             var payload=new Dictionary<string,object>{{"model",model},{"messages",messages},{"stream",true}};
-            if(!deep)payload["store"]=false;
+            if(url==Endpoint(Preset("OpenAI").BaseUrl))payload["store"]=false;
             request.Content=new StringContent(json.Serialize(payload),Encoding.UTF8,"application/json");
             using(var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token).ConfigureAwait(false)){
                 int status=(int)response.StatusCode;
@@ -82,6 +133,14 @@ internal sealed class AssistantApi {
                 using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                 using(token.Register(stream.Dispose))
                 using(var reader=new StreamReader(stream,Encoding.UTF8)){
+                    if(response.Content.Headers.ContentType!=null && response.Content.Headers.ContentType.MediaType=="application/json"){
+                        var full=json.Deserialize<WholeReply>(await reader.ReadToEndAsync().ConfigureAwait(false));
+                        token.ThrowIfCancellationRequested();
+                        var first=full==null||full.choices==null?null:full.choices.FirstOrDefault();
+                        string answer=first==null||first.message==null?null:first.message.content;
+                        if(String.IsNullOrWhiteSpace(answer))throw new IOException("服务未返回文字，请检查模型设置。");
+                        onText(answer);return answer;
+                    }
                     var result=new StringBuilder();bool complete=false;
                     while(true){
                         token.ThrowIfCancellationRequested();

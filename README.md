@@ -1,14 +1,25 @@
 # 雷诺自媒体工作台
 
-Windows 自媒体工作台自适应版。支持在同一窗口打开抖音、小红书、X 和哔哩哔哩，并使用独立的 WebView2 配置保存各账号的登录状态。
+Windows 桌面工作台。每个账号使用独立的本地 WebView2 目录，支持抖音、小红书、B 站、X 和自定义 HTTPS 网站。
 
-## 构建和运行
+## 账号与浏览
 
-安装 .NET SDK、.NET Framework 4.8 Developer Pack 和 Microsoft Edge WebView2 Runtime。在 Windows 上运行：
+点「新增账号」，选择平台并填写名称。账号网页的目标视口为 390 × 844 个逻辑像素，浏览器缩放为 100%。横向滚动或点顶部箭头查看其他账号，小屏可用外层纵向滚动条查看卡片底部。网页内部可独立滚动。进入可见区域的账号才开始加载，已加载账号在切换时保留会话。各平台可要求登录、重新验证或限制网页访问。
+
+## AI 回复
+
+1. 打开右侧「AI 回复」，点「AI 设置」选择服务、填写 Base URL、模型名称和 API Key。本机 Ollama 默认地址为 `http://localhost:11434/v1`，模型名填写本机已安装的模型。
+2. 在「平台提示词」中可分别编辑或恢复四种风格。侧栏四个按钮随时切换模式。
+3. 粘贴粉丝原文，可补充上下文或指定回复语言。点「生成回复」或按 Ctrl + Enter，草稿可编辑或重新生成。
+4. 点「一键复制」写入系统剪贴板。要填入平台，先点该账号网页里的回复输入框，再点「填入当前账号」，检查后手动发送。
+
+连接设置用 Windows 当前用户的 DPAPI 加密保存，草稿保存在本次会话。选用云服务时，你输入的原文和补充背景会发给所选服务。工作台使用 `手机账号` 存放登录资料，使用 `工作台数据` 存放账号清单和设置。
+
+## 从源码构建
+
+在 Windows x64 下安装 .NET SDK、.NET Framework 4.8 Developer Pack 和 Microsoft Edge WebView2 Runtime，然后在仓库根目录执行：
 
 ```powershell
 dotnet build -c Release
-.\程序\LeinuoMediaWorkbench.exe
+.\程序\雷诺自媒体工作台.exe
 ```
-
-首次运行会生成本地账号目录和工作台数据。AI 对话可使用 `OPENAI_API_KEY` 或 `DEEPSEEK_API_KEY` 环境变量。

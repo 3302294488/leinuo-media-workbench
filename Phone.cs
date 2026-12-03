@@ -64,6 +64,7 @@ internal sealed class Phone : UserControl {
     internal void UpdateStatus(){string s=(lastStatus??"").Trim(); status.Text=DateTime.Now.ToString("HH:mm")+"   "+s; tips.SetToolTip(status,s);}
     internal void ShowAccounts(){ShowMenu();}
     void ShowMenu(){
+        SelectMe();
         var menu=new ContextMenuStrip();var entry=Accounts.Get(Account);
         menu.Items.Add(FocusedCard?"返回并排":"单屏聚焦",null,(s,e)=>{if(FocusRequested!=null)FocusRequested(this);});
         menu.Items.Add(Detached?"收回窗口":"单独弹出",null,(s,e)=>TogglePin());
@@ -96,7 +97,7 @@ internal sealed class Phone : UserControl {
         dockParent=Parent; var oldBounds=RectangleToScreen(ClientRectangle); var form=new Form{
             FormBorderStyle=FormBorderStyle.None,StartPosition=FormStartPosition.Manual, Bounds=oldBounds,TopMost=true,ShowInTaskbar=false,
             Text=Account+" · "+DeskUI.Name,Icon=FindForm().Icon,BackColor=DeskUI.Paper,KeyPreview=true};
-        var owner=FindForm(); floating=form; pin.Text="收回";form.Controls.Add(this);Dock=DockStyle.Fill;
+        var owner=FindForm(); floating=form; pin.Text="收回";form.Controls.Add(this);Dock=DockStyle.Fill;Visible=true;
         var changed=DockStateChanged;
         form.FormClosing+=(s,e)=>{Dock=DockStyle.None;floating=null;pin.Text="弹出";if(dockParent!=null&&!dockParent.IsDisposed){dockParent.Controls.Add(this);if(changed!=null)changed();} };
         form.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Escape)form.Close();}; form.Show(owner);if(changed!=null)changed();
@@ -108,9 +109,9 @@ internal sealed class Phone : UserControl {
     protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);if(accounts!=null)Arrange();}
     internal void Arrange(){
         if(Width<50||Height<100)return;
-        int dpi=DeviceDpi;
-        float scale=dpi/96f;
         int w=ClientSize.Width, h=ClientSize.Height;
+        float scale=w/390f;
+        int dpi=(int)Math.Round(scale*96);
         int caption=(int)Math.Round(32*scale), top=(int)Math.Round(28*scale), bottom=(int)Math.Round(32*scale);
         int badgeSize=(int)Math.Round(22*scale);
         badge=new Rectangle(4,(caption-badgeSize)/2,badgeSize,badgeSize);

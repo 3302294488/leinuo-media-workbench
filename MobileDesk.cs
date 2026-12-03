@@ -40,7 +40,7 @@ internal sealed class MainWindow : Form {
         mark.Image=DeskUI.LoadMark();mark.SizeMode=PictureBoxSizeMode.Zoom;
         add=DeskUI.Button("＋ 新增账号",(s,e)=>AddAccount());prev=DeskUI.Button("‹",(s,e)=>ScrollBy(-1));nextCard=DeskUI.Button("›",(s,e)=>ScrollBy(1));
         prev.AccessibleName="上一组账号";nextCard.AccessibleName="下一组账号";
-        showTools=DeskUI.Button("收起工具栏",(s,e)=>{toolsVisible=!toolsVisible;LayoutAll();});
+        showTools=DeskUI.Button("AI 助手",(s,e)=>{toolsVisible=!toolsVisible;if(toolsVisible)tools.OpenAssistant();LayoutAll();});
         top=DeskUI.Button("窗口置顶",(s,e)=>{TopMost=!TopMost;top.Text=TopMost?"取消置顶":"窗口置顶";top.ForeColor=TopMost?DeskUI.Bolt:Color.White;});
         min=DeskUI.Button("—",(s,e)=>WindowState=FormWindowState.Minimized);
         restore=DeskUI.Button("□",(s,e)=>ToggleSize());close=DeskUI.Button("×",(s,e)=>Close());
@@ -63,10 +63,10 @@ internal sealed class MainWindow : Form {
             var p=phones.FirstOrDefault(phone=>phone.Account==account);
             if(p!=null){if(focused!=null && focused!=p)SetFocus(null);canvas.Reveal(p);SelectPhone(p);p.Navigate(view);}
         };
-        tools.Insert=async text=>{
-            if(selected==null)return;
-            try{await selected.Page.InsertTextAsync(text);}
-            catch(Exception ex){MessageBox.Show(this,ex.Message,"快捷回复");}
+        tools.FillDraft=async text=>{
+            var target=selected;
+            if(target==null || target.IsDisposed)throw new InvalidOperationException("请先选择要回复的账号。");
+            await target.Page.InsertTextAsync(text);
         };
         tools.SetAccounts(Accounts.Names);
         if(phones.Count>0)SelectPhone(phones[0]);LayoutAll();
@@ -74,13 +74,16 @@ internal sealed class MainWindow : Form {
         Shown+=(s,e)=>BeginInvoke((Action)StartVisible);
         clock.Interval=30000;clock.Tick+=(s,e)=>{foreach(Phone p in phones)p.UpdateStatus();};clock.Start();
         KeyPreview=true;KeyDown+=(s,e)=>{
-            if(e.Alt&&e.KeyCode>=Keys.D1&&e.KeyCode<=Keys.D4&&(int)e.KeyCode-(int)Keys.D1<phones.Count){SelectPhone(phones[(int)e.KeyCode-(int)Keys.D1]);selected.Page.Focus();e.Handled=true;}
+            if(e.Alt&&e.KeyCode>=Keys.D1&&e.KeyCode<=Keys.D4&&(int)e.KeyCode-(int)Keys.D1<phones.Count){
+                var phone=phones[(int)e.KeyCode-(int)Keys.D1];if(focused!=null&&focused!=phone)SetFocus(null);
+                canvas.Reveal(phone);SelectPhone(phone);phone.Page.Focus();e.Handled=true;
+            }
         };
         FormClosing+=(s,e)=>{foreach(var p in phones)p.RestoreDock();clock.Stop();};
     }
     void Attach(string name){
         var p=new Phone(Accounts.Platform(name),name);
-        phones.Add(p);canvas.Content.Controls.Add(p);p.Selected+=SelectPhone;
+        p.Visible=false;phones.Add(p);canvas.Content.Controls.Add(p);p.Selected+=SelectPhone;
         p.DockStateChanged+=delegate{if(p.Detached && focused==p)focused=null;PositionPhones();};
         p.Message+=(phone,t,b)=>tools.NewNotice(phone.Account,t,b);
         p.FocusRequested+=phone=>SetFocus(focused==phone?null:phone);
@@ -107,7 +110,7 @@ internal sealed class MainWindow : Form {
     }
     void StartVisible(){
         if(!Visible||IsDisposed)return;
-        foreach(var p in phones)if(!p.Started && p.Visible && (p.Detached||canvas.InView(p)))p.Navigate("Home",false);
+        foreach(var p in canvas.VisiblePhones)if(!p.Started)p.Navigate("Home",false);
     }
     void AddAccount(){
         using(var form=new AddAccountDialog()){
@@ -133,6 +136,9 @@ internal sealed class MainWindow : Form {
         ReleaseCapture();SendMessage(Handle,0xA1,new IntPtr(2),IntPtr.Zero);
     }
     protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);if(tools!=null)LayoutAll();}
+    protected override void OnDpiChanged(DpiChangedEventArgs e){
+        base.OnDpiChanged(e);dpi=e.DeviceDpiNew/96.0;if(tools!=null)LayoutAll();
+    }
     void LayoutAll(){
         if(tools==null||WindowState==FormWindowState.Minimized)return;
         int w=ClientSize.Width,h=ClientSize.Height,bar=P(64),side=toolsVisible?Math.Min(P(348),w/3):0;
@@ -140,7 +146,7 @@ internal sealed class MainWindow : Form {
         title.SetBounds(P(76),0,P(208),bar);add.SetBounds(P(286),P(14),P(100),P(36));prev.SetBounds(P(394),P(14),P(36),P(36));nextCard.SetBounds(P(436),P(14),P(36),P(36));
         int next=w-P(8);
         foreach(var b in new[]{close,restore,min}){int n=P(36);next-=n;b.SetBounds(next,P(12),n-P(2),P(38));}
-        next-=P(120);showTools.SetBounds(next,P(15),P(101),P(34));showTools.Text=toolsVisible?"收起工具栏":"打开工具栏";
+        next-=P(120);showTools.SetBounds(next,P(15),P(101),P(34));showTools.Text=toolsVisible?"收起侧栏":"AI 助手";
         next-=P(101);top.SetBounds(next,P(15),P(92),P(34));
         tools.Visible=toolsVisible;if(toolsVisible)tools.SetBounds(w-side,bar,side,h-bar);
         canvas.SetBounds(0,bar,w-side,h-bar);PositionPhones();
@@ -151,31 +157,11 @@ internal sealed class MainWindow : Form {
             var visible=phones.Where(p=>!p.Detached&&(focused==null||p==focused)).ToList();
             foreach(var p in phones){
                 p.FocusedCard=p==focused;
-                if(!p.Detached)p.Visible=focused==null||p==focused;
             }
-            int width=Math.Max(1,canvas.ClientSize.Width);
-            int capacity=Math.Max(4,width/Math.Max(1,P(360)));
-            int pages=(visible.Count+capacity-1)/capacity;
-            canvas.SetPages(pages);
-            int height=canvas.Content.Height;
-            prev.Enabled=nextCard.Enabled=pages>1;
-            for(int start=0;start<visible.Count;start+=capacity){
-                int count=Math.Min(capacity,visible.Count-start);
-                bool wrap=count>2 && width<P(1050);
-                int firstRow=wrap?(count+1)/2:count;
-                for(int i=0;i<count;i++){
-                    bool lower=i>=firstRow;
-                    int columns=lower?count-firstRow:firstRow;
-                    int col=lower?i-firstRow:i;
-                    int x=width*col/columns;
-                    int y=lower?height/2:0;
-                    int right=width*(col+1)/columns;
-                    int bottom=wrap&&!lower?height/2:height;
-                    visible[start+i].SetBounds(start/capacity*width+x,y,right-x,bottom-y);
-                }
-            }
+            canvas.SetPhones(visible,P(390),P(844)+P(32)+P(28)+P(32));
+            prev.Enabled=nextCard.Enabled=canvas.CanSlide;
         }finally{arranging=false;}
-        StartVisible();
+        QueueVisible();
     }
     internal IEnumerable<Phone> Phones {get{return phones;}}
     protected override void Dispose(bool disposing){if(disposing){clock.Dispose();hints.Dispose();if(mark.Image!=null)mark.Image.Dispose();}base.Dispose(disposing);}

@@ -89,6 +89,8 @@ public class MobilePage : Panel
         core.IsMuted=Accounts.Get(account).Muted;
         core.Settings.IsStatusBarEnabled = false;
         core.Settings.IsZoomControlEnabled = false;
+        core.Settings.IsPinchZoomEnabled = false;
+        browser.ZoomFactor = 1.0;
         core.Settings.AreHostObjectsAllowed = false;
         core.Settings.IsWebMessageEnabled = false;
         core.Settings.IsSwipeNavigationEnabled = false;
@@ -248,7 +250,7 @@ public class MobilePage : Panel
         if (!browserReady || browser == null) throw new InvalidOperationException("请先打开网页。");
         browser.Focus();
         string editable = await browser.CoreWebView2.ExecuteScriptAsync(
-            "(function(){let a=document.activeElement;while(a&&a.shadowRoot&&a.shadowRoot.activeElement)a=a.shadowRoot.activeElement;return !!(a && ((a.isContentEditable)||a.matches('textarea:not([readonly]):not([disabled]),input:not([readonly]):not([disabled]):is([type=text],[type=search],[type=email],[type=url],[type=tel],:not([type])),iframe')));})()");
+            "(function(){let a=document.activeElement;while(a){if(a.shadowRoot&&a.shadowRoot.activeElement){a=a.shadowRoot.activeElement;continue;}if(a.tagName==='IFRAME'){try{a=a.contentDocument&&a.contentDocument.activeElement;}catch(e){return false;}continue;}break;}return !!(a && (a.isContentEditable||a.matches('textarea:not([readonly]):not([disabled]),input:not([readonly]):not([disabled]):is([type=text],:not([type]))')));})()");
         if (!Current(browser) || editable != "true") throw new InvalidOperationException("请先点一下当前账号的回复输入框。");
         await browser.CoreWebView2.CallDevToolsProtocolMethodAsync("Input.insertText", json.Serialize(new { text = text }));
     }

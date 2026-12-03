@@ -5,56 +5,94 @@ using System.Windows.Forms;
 
 internal sealed class AccountStrip : Panel {
     internal readonly Panel Content=new Panel();
-    readonly HScrollBar bar=new HScrollBar();
+    readonly HScrollBar horizontal=new HScrollBar();
+    readonly VScrollBar vertical=new VScrollBar();
     readonly Timer glide=new Timer{Interval=16};
-    int target;
+    System.Collections.Generic.IList<Phone> phones=new Phone[0];
+    readonly System.Collections.Generic.HashSet<Phone> visible=new System.Collections.Generic.HashSet<Phone>();
+    int cardWidth=390,cardHeight=936,targetX,targetY;
+    bool setting;
     internal event Action Scrolled;
+    internal bool CanSlide {get{return horizontal.Maximum-horizontal.LargeChange+1>0;}}
+    internal Phone[] VisiblePhones {get{return visible.ToArray();}}
     internal AccountStrip(){
-        Controls.Add(Content);Controls.Add(bar);
-        bar.ValueChanged+=delegate{
-            Content.Left=-bar.Value;
-            if(Scrolled!=null)Scrolled();
-        };
+        Controls.Add(Content);Controls.Add(horizontal);Controls.Add(vertical);
+        horizontal.ValueChanged+=delegate{if(!setting)Place();};
+        vertical.ValueChanged+=delegate{if(!setting)Place();};
+        horizontal.Scroll+=delegate{glide.Stop();};vertical.Scroll+=delegate{glide.Stop();};
         glide.Tick+=delegate{
-            int remaining=target-bar.Value;
-            int step=Math.Max(2,(int)Math.Ceiling(Math.Abs(remaining)*0.29));
-            bar.Value+=Math.Sign(remaining)*Math.Min(Math.Abs(remaining),step);
-            if(bar.Value==target)glide.Stop();
+            setting=true;
+            try{horizontal.Value=Advance(horizontal.Value,targetX);vertical.Value=Advance(vertical.Value,targetY);}
+            finally{setting=false;}
+            Place();
+            if(horizontal.Value==targetX && vertical.Value==targetY)glide.Stop();
         };
     }
-    internal void SetPages(int pages){
-        glide.Stop();
-        int width=Math.Max(1,ClientSize.Width);
-        int total=width*Math.Max(1,pages);
-        bar.Visible=pages>1;
-        int height=Math.Max(1,ClientSize.Height-(pages>1?SystemInformation.HorizontalScrollBarHeight:0));
-        bar.SetBounds(0,height,width,SystemInformation.HorizontalScrollBarHeight);
-        int offset=Math.Min(bar.Value,total-width);
-        bar.Maximum=total-1;bar.LargeChange=width;bar.SmallChange=Math.Max(1,width/8);
-        bar.Value=offset;
-        Content.SetBounds(-offset,0,total,height);
+    static int Advance(int value,int goal){
+        int distance=goal-value;
+        return value+Math.Sign(distance)*Math.Min(Math.Abs(distance),Math.Max(2,(int)Math.Ceiling(Math.Abs(distance)*0.3)));
     }
-    internal bool InView(Control c){return c.Right>bar.Value && c.Left<bar.Value+ClientSize.Width;}
-    internal void Reveal(Control c){
-        glide.Stop();
-        if(c.Parent!=Content)return;
-        int offset=bar.Value;
-        if(c.Left<offset)offset=c.Left;
-        else if(c.Right>offset+ClientSize.Width)offset=c.Right-ClientSize.Width;
-        bar.Value=Math.Max(0,Math.Min(Content.Width-ClientSize.Width,offset));
+    static void Range(ScrollBar bar,int total,int span){
+        span=Math.Max(1,span);total=Math.Max(span,total);
+        int value=Math.Min(bar.Value,total-span);
+        bar.Maximum=total-1;bar.LargeChange=span;bar.SmallChange=Math.Max(1,span/8);
+        bar.Value=value;
     }
-    internal void SlideBy(int delta){
-        target=Math.Max(0,Math.Min(Math.Max(0,Content.Width-ClientSize.Width),(glide.Enabled?target:bar.Value)+delta));
-        glide.Start();
+    internal void SetPhones(System.Collections.Generic.IList<Phone> list,int width,int height){
+        glide.Stop();phones=list;cardWidth=width;cardHeight=height;
+        int totalWidth=phones.Count*width,totalHeight=phones.Count==0?0:height;
+        int w=ClientSize.Width,h=ClientSize.Height;
+        bool y=totalHeight>h;
+        bool x=totalWidth>w-(y?SystemInformation.VerticalScrollBarWidth:0);
+        y=totalHeight>h-(x?SystemInformation.HorizontalScrollBarHeight:0);
+        w=Math.Max(1,w-(y?SystemInformation.VerticalScrollBarWidth:0));
+        h=Math.Max(1,h-(x?SystemInformation.HorizontalScrollBarHeight:0));
+        setting=true;
+        try{
+            horizontal.Visible=x;vertical.Visible=y;
+            horizontal.SetBounds(0,h,w,SystemInformation.HorizontalScrollBarHeight);
+            vertical.SetBounds(w,0,SystemInformation.VerticalScrollBarWidth,h);
+            Range(horizontal,totalWidth,w);Range(vertical,totalHeight,h);
+            Content.SetBounds(0,0,w,h);
+        }finally{setting=false;}
+        Place();
     }
-    protected override void Dispose(bool disposing){if(disposing)glide.Dispose();base.Dispose(disposing);}
+    void Place(){
+        int offset=horizontal.Value, first=offset/cardWidth;
+        int end=Math.Min(phones.Count,(offset+Content.Width+cardWidth-1)/cardWidth);
+        var next=new System.Collections.Generic.HashSet<Phone>();
+        for(int i=first;i<end;i++)next.Add(phones[i]);
+        Content.SuspendLayout();
+        try{
+            foreach(var old in visible)if(!old.IsDisposed && !old.Detached && !next.Contains(old))old.Visible=false;
+            visible.Clear();
+            for(int i=first;i<end;i++){
+                var phone=phones[i];phone.SetBounds(i*cardWidth-offset,-vertical.Value,cardWidth,cardHeight);
+                phone.Visible=true;visible.Add(phone);
+            }
+        }finally{Content.ResumeLayout(false);}
+        if(Scrolled!=null)Scrolled();
+    }
+    internal void Reveal(Phone phone){
+        int index=phones.IndexOf(phone);if(index<0)return;
+        glide.Stop();int left=index*cardWidth;
+        int offset=Math.Max(left+Math.Min(cardWidth,Content.Width)-Content.Width,Math.Min(left,horizontal.Value));
+        horizontal.Value=Bound(horizontal,offset);
+    }
+    static int Bound(ScrollBar bar,int value){return Math.Max(0,Math.Min(bar.Maximum-bar.LargeChange+1,value));}
+    void Slide(int dx,int dy){
+        targetX=Bound(horizontal,(glide.Enabled?targetX:horizontal.Value)+dx);
+        targetY=Bound(vertical,(glide.Enabled?targetY:vertical.Value)+dy);glide.Start();
+    }
+    internal void SlideBy(int delta){Slide(delta,0);}
+    protected override void OnMouseWheel(MouseEventArgs e){
+        if((ModifierKeys&Keys.Shift)!=0)Slide(-e.Delta,0);else Slide(0,-e.Delta);
+    }
     protected override void WndProc(ref Message m){
-        if(m.Msg==0x020E || (m.Msg==0x020A && (ModifierKeys&Keys.Shift)!=0)){
-            int delta=(short)((long)m.WParam>>16);
-            SlideBy(m.Msg==0x020E?delta:-delta);return;
-        }
+        if(m.Msg==0x020E){SlideBy((short)((long)m.WParam>>16));return;}
         base.WndProc(ref m);
     }
+    protected override void Dispose(bool disposing){if(disposing)glide.Dispose();base.Dispose(disposing);}
 }
 internal sealed class AddAccountDialog : Form {
     readonly ComboBox site=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
