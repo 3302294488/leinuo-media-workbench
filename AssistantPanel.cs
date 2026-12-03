@@ -15,7 +15,7 @@ internal sealed class AssistantPanel : UserControl {
     readonly Label state=LabelFor("");
     readonly TableLayoutPanel grid=new TableLayoutPanel{ColumnCount=1,Margin=Padding.Empty,Dock=DockStyle.Top};
     readonly Panel scroll=new Panel{Dock=DockStyle.Fill,AutoScroll=true};
-    readonly Button settings,generate,copy,fill,selection,shorten,warmer,undo,contextToggle;
+    readonly Button settings,generate,copy,fill,selection,shorten,warmer,undo,contextToggle,clearFan,clearContext,clearResult;
     readonly ComboBox channel=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="回复场景",Dock=DockStyle.Fill};
     readonly RowStyle contextRow;
     bool contextOpen,reading;
@@ -47,19 +47,23 @@ internal sealed class AssistantPanel : UserControl {
             string platform=name;var button=ButtonFor(name,delegate{SetMode(platform);});buttons.Add(name,button);modesRow.Controls.Add(button,num++,0);
         }
         Add(modesRow,37);
-        var inputHead=Row(3,2);inputHead.Controls.Add(LabelFor("粉丝原文"),0,0);
-        channel.Items.AddRange(new[]{"公开评论","私信"});channel.SelectedIndex=0;inputHead.Controls.Add(channel,1,0);
+        var inputHead=Row(2,1,2);inputHead.Controls.Add(LabelFor("粉丝原文"),0,0);
+        clearFan=ClearButton(fan,"清空粉丝原文");inputHead.Controls.Add(clearFan,1,0);
+        channel.Items.AddRange(new[]{"公开评论","私信"});channel.SelectedIndex=0;inputHead.Controls.Add(channel,2,0);
         Add(inputHead,32);Add(fan,64);
         contextToggle=ButtonFor("添加背景或语言要求",delegate{ShowContext(!contextOpen);});
         contextToggle.TextAlign=ContentAlignment.MiddleLeft;contextToggle.FlatAppearance.BorderSize=0;
-        contextToggle.BackColor=BackColor;contextToggle.ForeColor=DeskUI.Accent;Add(contextToggle,30);
+        contextToggle.BackColor=BackColor;contextToggle.ForeColor=DeskUI.Accent;
+        var contextHead=Row(4,1);contextHead.Controls.Add(contextToggle,0,0);
+        clearContext=ClearButton(context,"清空补充背景");contextHead.Controls.Add(clearContext,1,0);Add(contextHead,30);
         Add(context,48);contextRow=grid.RowStyles[grid.RowCount-1];
         var create=Row(1,1);
         generate=ButtonFor("生成回复",delegate{if(run!=null)run.Cancel();else Generate(ReplyAction.Draft);});
         generate.BackColor=DeskUI.Accent;generate.ForeColor=Color.White;generate.FlatAppearance.MouseOverBackColor=DeskUI.Dark;
         selection=ButtonFor("用网页选文生成",GenerateSelection);create.Controls.Add(generate,0,0);create.Controls.Add(selection,1,0);Add(create,41);
-        var resultHead=Row(2,1);resultHead.Controls.Add(LabelFor("回复草稿"),0,0);
-        undo=ButtonFor("撤回改写",Undo);resultHead.Controls.Add(undo,1,0);Add(resultHead,32);
+        var resultHead=Row(2,1,2);resultHead.Controls.Add(LabelFor("回复草稿"),0,0);
+        clearResult=ClearButton(result,"清空回复草稿");resultHead.Controls.Add(clearResult,1,0);
+        undo=ButtonFor("撤回改写",Undo);resultHead.Controls.Add(undo,2,0);Add(resultHead,32);
         grid.RowStyles.Add(new RowStyle(SizeType.Percent,100));grid.Controls.Add(result,0,grid.RowCount++);
         var actions=Row(1,1);copy=ButtonFor("一键复制",Copy);copy.BackColor=DeskUI.Bolt;
         var refine=Row(1,1);shorten=ButtonFor("短一点",()=>Generate(ReplyAction.Shorten));
@@ -76,6 +80,19 @@ internal sealed class AssistantPanel : UserControl {
         DisplayDraft();
     }
     static TextBox Box(string name,int max){return new TextBox{AccessibleName=name,MaxLength=max,Multiline=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,AcceptsReturn=true};}
+    Button ClearButton(TextBox field,string accessibleName){
+        var button=ButtonFor("清空",delegate{
+            field.Focus();field.SelectAll();
+            // EM_REPLACESEL with undo enabled keeps Ctrl+Z available in the native edit control.
+            ReplaceSelection(field.Handle,0x00C2,new IntPtr(1),"");
+        });
+        button.AccessibleName=accessibleName;button.FlatAppearance.BorderSize=0;
+        button.BackColor=BackColor;button.ForeColor=DeskUI.Muted;
+        field.TextChanged+=delegate{UpdateButtons();};
+        return button;
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll",EntryPoint="SendMessageW",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern IntPtr ReplaceSelection(IntPtr handle,int message,IntPtr undo,string text);
     static Label LabelFor(string text){return new Label{Text=text,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};}
     static TableLayoutPanel Row(params int[] weights){
         var panel=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=weights.Length,RowCount=1,Margin=Padding.Empty};
@@ -91,6 +108,7 @@ internal sealed class AssistantPanel : UserControl {
     }
     void ShowContext(bool open){
         contextOpen=open;context.Visible=open;contextRow.Height=open?U(48):0;
+        clearContext.Visible=open;
         contextToggle.Text=open?"收起补充背景":String.IsNullOrWhiteSpace(context.Text)?"添加背景或语言要求":"查看已填背景";
         LayoutEditor();
     }
@@ -116,6 +134,9 @@ internal sealed class AssistantPanel : UserControl {
         if(shorten==null||copy==null||fill==null)return;
         bool busy=run!=null,has=!String.IsNullOrWhiteSpace(result.Text);
         bool available=!busy&&!reading;
+        clearFan.Enabled=available&&fan.TextLength>0;
+        clearContext.Visible=contextOpen;clearContext.Enabled=available&&context.TextLength>0;
+        clearResult.Enabled=available&&result.TextLength>0;
         generate.Enabled=busy||(available&&config!=null&&!String.IsNullOrWhiteSpace(fan.Text));
         generate.Text=busy?"停止生成":has?"重新生成":"生成回复";
         selection.Enabled=available&&config!=null&&account!="";

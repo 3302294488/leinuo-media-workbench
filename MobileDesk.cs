@@ -71,6 +71,12 @@ internal sealed class MainWindow : Form {
             var selection=await target.Page.SelectedTextAsync();
             return target==selected?selection:"";
         };
+        tools.ReadWorks=async name=>{
+            var target=selected;
+            if(target==null||target.Account!=name||!target.Visible)return "";
+            var rows=await target.Page.WorkRowsAsync();
+            return target==selected?rows:"";
+        };
         tools.FillDraft=async text=>{
             var target=selected;
             if(target==null || target.IsDisposed || !target.Visible)throw new InvalidOperationException("请先选择要回复的账号。");

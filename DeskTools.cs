@@ -60,8 +60,10 @@ public sealed class DeskTools : UserControl
     Store store;
     public Action<string,string> Go;
     readonly AssistantPanel replyAssistant;
+    readonly CreatorInsightsPanel insights;
     public Func<string,System.Threading.Tasks.Task> FillDraft;
     internal Func<string,System.Threading.Tasks.Task<string>> ReadSelection;
+    internal Func<string,System.Threading.Tasks.Task<string>> ReadWorks;
     public void OpenAssistant(){ShowTab(3);}
 
     public DeskTools(string localStorePath)
@@ -92,11 +94,12 @@ public sealed class DeskTools : UserControl
         heading.Controls.Add(current,0,0);
         heading.Controls.Add(Btn("首页", delegate { Navigate(active,"Home"); }),1,0);
         Put(shell, heading, 44);
-        var bar = Row(1,1,1,1);
-        string[] captions = {"话术","通知","手记","AI 回复"};
+        var bar = Row(1,1,1,1,1);
+        string[] captions = {"话术","通知","手记","AI 回复","分析"};
         for(int i=0;i<captions.Length;i++) {
             int page = i;
             var b=Btn(captions[i],delegate { ShowTab(page); });
+            if(i==4)b.AccessibleName="作品分析";
             tabs.Add(b);
             bar.Controls.Add(b,i,0);
         }
@@ -118,6 +121,10 @@ public sealed class DeskTools : UserControl
             return FillDraft(text);
         },name=>ReadSelection==null?System.Threading.Tasks.Task.FromResult(""):ReadSelection(name));
         assistant.Controls.Add(replyAssistant);
+        var analytics=new Panel{Dock=DockStyle.Fill,BackColor=Color.White};
+        insights=new CreatorInsightsPanel(Path.GetDirectoryName(storeFile),
+            name=>ReadWorks==null?System.Threading.Tasks.Task.FromResult(""):ReadWorks(name),()=>Navigate(active,"Data"));
+        pages.Add(analytics);content.Controls.Add(analytics);analytics.Controls.Add(insights);
         RefreshReplies(0);
         RefreshAlerts(0);
         SelectAccount(active);
@@ -242,16 +249,19 @@ public sealed class DeskTools : UserControl
     }
     public void SetAccounts(IEnumerable<string> list) {
         if(list==null)return;
-        accounts.Clear();if(!list.Contains(active)){active=null;current.Text="请选择账号";replyAssistant.SetAccount(null,null);}
+        accounts.Clear();if(!list.Contains(active)){active=null;current.Text="请选择账号";replyAssistant.SetAccount(null,null);insights.SetAccount(null,null);}
         foreach(string name in list) if(!String.IsNullOrWhiteSpace(name)) accounts.Add(name);
         RefreshCards();
     }
     public void SelectAccount(string account) {
         if(String.IsNullOrWhiteSpace(account)){
-            active=null;current.Text="请选择账号";replyAssistant.SetAccount(null,null);RefreshCards();return;
+            active=null;current.Text="请选择账号";replyAssistant.SetAccount(null,null);insights.SetAccount(null,null);RefreshCards();return;
         }
         active=account; accounts.Add(account);current.Text=account;
-        if(Accounts.Names.Contains(account))replyAssistant.SetAccount(account,Accounts.Platform(account));
+        if(Accounts.Names.Contains(account)){
+            replyAssistant.SetAccount(account,Accounts.Platform(account));
+            insights.SetAccount(account,Accounts.Platform(account));
+        }
         RefreshCards();
     }
     void Navigate(string account,string target) {if(Go!=null)Go(account,target);}

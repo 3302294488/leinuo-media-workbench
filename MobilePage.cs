@@ -348,6 +348,19 @@ public class MobilePage : Panel
         else core.Navigate(homeUrl);
     }
 
+    internal async Task<string> WorkRowsAsync()
+    {
+        var browser=view;
+        if(!browserReady||!Current(browser))return "";
+        string source=browser.CoreWebView2.Source;
+        using(var stream=typeof(MobilePage).Assembly.GetManifestResourceStream("WorkTable.js"))
+        using(var reader=new StreamReader(stream)){
+            string value=await browser.CoreWebView2.ExecuteScriptAsync(reader.ReadToEnd());
+            if(!Current(browser)||source!=browser.CoreWebView2.Source)return "";
+            return json.Deserialize<string>(value)??"";
+        }
+    }
+
     internal async Task<string> SelectedTextAsync()
     {
         var browser=view;

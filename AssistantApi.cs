@@ -117,6 +117,9 @@ internal sealed class AssistantApi {
     }
     internal Task<string> Reply(ReplyPreferences cfg,string mode,bool directMessage,string fan,string context,
                                 ReplyAction action,string draft,Action<string> onText,CancellationToken token){
+        return Complete(cfg,ComposeMessages(mode,cfg.Prompts[mode],directMessage,fan,context,action,draft),onText,token);
+    }
+    internal Task<string> Complete(ReplyPreferences cfg,List<Message> messages,Action<string> onText,CancellationToken token){
         var profile=cfg.Connections[cfg.Provider];Validate(profile);
         var url=Endpoint(profile.BaseUrl);
         string key=profile.Key;
@@ -125,7 +128,6 @@ internal sealed class AssistantApi {
             key=Environment.GetEnvironmentVariable(variable)??Environment.GetEnvironmentVariable(variable,EnvironmentVariableTarget.User);
             if(String.IsNullOrEmpty(key))throw new InvalidOperationException("请在 AI 设置中填写 API Key。");
         }
-        var messages=ComposeMessages(mode,cfg.Prompts[mode],directMessage,fan,context,action,draft);
         return StreamReply(url.IsLoopback?LocalClient:Client,url,cfg.Provider,profile.Model,key,messages,onText,token);
     }
     private sealed class Delta { public string content {get;set;} public string refusal {get;set;} }

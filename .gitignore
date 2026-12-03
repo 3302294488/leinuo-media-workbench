@@ -1,5 +1,7 @@
 /bin/
 /obj/
+/tests/bin/
+/tests/obj/
 /程序/
 /工作台数据/
 /手机账号/
