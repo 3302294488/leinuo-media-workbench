@@ -61,6 +61,7 @@ public sealed class DeskTools : UserControl
     public Action<string,string> Go;
     readonly AssistantPanel replyAssistant;
     public Func<string,System.Threading.Tasks.Task> FillDraft;
+    internal Func<string,System.Threading.Tasks.Task<string>> ReadSelection;
     public void OpenAssistant(){ShowTab(3);}
 
     public DeskTools(string localStorePath)
@@ -115,7 +116,7 @@ public sealed class DeskTools : UserControl
         replyAssistant=new AssistantPanel(Path.GetDirectoryName(storeFile),text=>{
             if(FillDraft==null)throw new InvalidOperationException("请先选中账号的回复输入框。");
             return FillDraft(text);
-        });
+        },name=>ReadSelection==null?System.Threading.Tasks.Task.FromResult(""):ReadSelection(name));
         assistant.Controls.Add(replyAssistant);
         RefreshReplies(0);
         RefreshAlerts(0);

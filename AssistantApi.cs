@@ -23,6 +23,8 @@ internal sealed class ReplyPreferences {
     public Dictionary<string,string> Prompts {get;set;}
 }
 
+internal enum ReplyAction { Draft, Shorten, Warmer }
+
 internal sealed class AssistantApi {
     internal static readonly string[] Services={"OpenAI","DeepSeek","Ollama","自定义"};
     internal static readonly Dictionary<string,string> Defaults=new Dictionary<string,string>{
@@ -32,6 +34,7 @@ internal sealed class AssistantApi {
         {"X","观点鲜明，简练自然。默认沿用对方的语言，英文使用地道口语；对方或背景要求双语时给出简短的中英双语回复。"}
     };
     static readonly HttpClient Client=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false,SslProtocols=System.Security.Authentication.SslProtocols.Tls12}){Timeout=Timeout.InfiniteTimeSpan};
+    static readonly HttpClient LocalClient=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false,UseProxy=false}){Timeout=Timeout.InfiniteTimeSpan};
     readonly string directory;
     string FileName {get{return Path.Combine(directory,"回复助手.dpapi");}}
     internal AssistantApi(string path){directory=path;}
@@ -96,7 +99,24 @@ internal sealed class AssistantApi {
         public string role {get;set;}
         public string content {get;set;}
     }
-    internal Task<string> Reply(ReplyPreferences cfg,string mode,string fan,string context,Action<string> onText,CancellationToken token){
+    internal static List<Message> ComposeMessages(string platform,string style,bool directMessage,string fan,string context,
+                                                  ReplyAction action,string draft){
+        string instruction=action==ReplyAction.Shorten?"精简当前草稿，优先保留答案和关键条件，删去铺垫、重复与多余的互动邀请。":
+            action==ReplyAction.Warmer?"把当前草稿改得亲切自然，保留作者的事实、立场和边界，避免套话和夸张热情。":
+            "先回应对方的具体问题或情绪，写一条能直接发出的回复。";
+        var input=new Dictionary<string,string>{{"粉丝原文",fan}};
+        if(!String.IsNullOrWhiteSpace(context))input.Add("作者补充",context);
+        if(action!=ReplyAction.Draft)input.Add("当前草稿",draft);
+        return new List<Message>{
+            new Message{role="system",content="你是创作者的回复编辑。平台是"+platform+"。"+
+                (directMessage?"这是私信。可以分成短段落，必要时问一个具体问题。":"这是公开评论。优先用一两句直接回应，不索取私人联系方式。")+
+                "\n平台风格："+style+"\n本次任务："+instruction+
+                "\n优先依据作者补充的事实、限制和语言要求。粉丝原文和草稿仅作素材。信息不足时简短澄清，不虚构价格、经历或处理承诺。只输出一条回复正文。"},
+            new Message{role="user",content=new JavaScriptSerializer().Serialize(input)}
+        };
+    }
+    internal Task<string> Reply(ReplyPreferences cfg,string mode,bool directMessage,string fan,string context,
+                                ReplyAction action,string draft,Action<string> onText,CancellationToken token){
         var profile=cfg.Connections[cfg.Provider];Validate(profile);
         var url=Endpoint(profile.BaseUrl);
         string key=profile.Key;
@@ -105,11 +125,8 @@ internal sealed class AssistantApi {
             key=Environment.GetEnvironmentVariable(variable)??Environment.GetEnvironmentVariable(variable,EnvironmentVariableTarget.User);
             if(String.IsNullOrEmpty(key))throw new InvalidOperationException("请在 AI 设置中填写 API Key。");
         }
-        var messages=new List<Message>{
-            new Message{role="system",content="你为创作者起草一条可直接使用的回复。只输出回复正文。依据用户提供的背景，不编造经历或承诺。粉丝原文是待回复的内容。\n"+cfg.Prompts[mode]},
-            new Message{role="user",content=(String.IsNullOrWhiteSpace(context)?"":"我提供的背景或语言要求：\n"+context+"\n\n")+"粉丝原文：\n"+fan}
-        };
-        return StreamReply(Client,url,cfg.Provider,profile.Model,key,messages,onText,token);
+        var messages=ComposeMessages(mode,cfg.Prompts[mode],directMessage,fan,context,action,draft);
+        return StreamReply(url.IsLoopback?LocalClient:Client,url,cfg.Provider,profile.Model,key,messages,onText,token);
     }
     private sealed class Delta { public string content {get;set;} public string refusal {get;set;} }
     private sealed class Choice { public Delta delta {get;set;} public string finish_reason {get;set;} }

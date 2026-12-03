@@ -11,6 +11,27 @@
         ::-webkit-scrollbar { display: none !important; }
     `);
     let locked, firstTouch = null;
+    let scheduled = false;
+    function measure() {
+        if (!locked || !host || scheduled) return;
+        scheduled = true;
+        requestAnimationFrame(() => {
+            scheduled = false;
+            if (!locked || !document.body) return;
+            const width = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth);
+            if (width > innerWidth + 3 && width <= 1920) host.postMessage("grid-width:" + width);
+        });
+    }
+    if (host) {
+        document.addEventListener("DOMContentLoaded", () => {
+            const observer = new ResizeObserver(measure);
+            observer.observe(document.documentElement);
+            if (document.body) observer.observe(document.body);
+            measure();
+        }, {once:true});
+        window.addEventListener("load", measure);
+        window.addEventListener("resize", measure);
+    }
 
     function tell(frame, action, value) {
         frame.postMessage({ topic, action, value }, "*");
@@ -29,6 +50,11 @@
             if (host) host.postMessage(direction > 0 ? "grid-next" : "grid-previous");
         } else tell(parent, "turn", direction);
     }
+    function activate() {
+        if (topFrame) { if (host) host.postMessage("account-active"); }
+        else tell(parent, "active");
+    }
+    window.addEventListener("pointerdown", event => { if (event.isTrusted) activate(); }, {capture:true, passive:true});
     function stop(event) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -43,20 +69,24 @@
         for (let i = 0; i < frames.length; i++) {
             if (event.source !== frames[i]) continue;
             if (message.action === "ready") tell(frames[i], "mode", locked);
+            if (message.action === "active") activate();
             if (message.action === "turn" && (message.value === 1 || message.value === -1)) turn(message.value);
             break;
         }
     });
     if (host) host.addEventListener("message", event => {
-        if (event.data === "grid-lock" || event.data === "grid-unlock") lock(event.data === "grid-lock");
+        if (event.data === "grid-lock" || event.data === "grid-unlock") {
+            lock(event.data === "grid-lock");
+            measure();
+        }
     });
     lock(true);
     if (!topFrame) tell(parent, "ready");
 
     window.addEventListener("wheel", event => {
-        if (!locked) return;
+        if (!locked || event.ctrlKey) return;
         stop(event);
-        if (!event.isTrusted || event.ctrlKey) return;
+        if (!event.isTrusted) return;
         const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
         if (delta) turn(Math.sign(delta));
     }, options);

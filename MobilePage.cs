@@ -19,17 +19,63 @@ public class MobilePage : Panel
     private int generation;
     private bool browserReady;
     private bool gridMode = true;
+    private double displayScale = 1.0;
+    private double fittedZoom;
+    private int requiredWidth;
+    private string layoutUrl;
     private static readonly Lazy<string> GridInput = new Lazy<string>(() => {
         using (var stream = typeof(MobilePage).Assembly.GetManifestResourceStream("GridInput.js"))
         using (var reader = new StreamReader(stream)) return reader.ReadToEnd();
     });
     internal event Action<int> GridWheel;
+    internal event Action AccountActivated;
 
-    internal void SetGridMode(bool value)
+    internal void SetGridMode(bool value, double dpiScale)
     {
-        if (gridMode == value) return;
+        bool changed = gridMode != value;
+        displayScale = dpiScale;
         gridMode = value;
-        if (browserReady) SendGridMode(view);
+        if (browserReady) {
+            if (changed) fittedZoom = 0;
+            FitViewport();
+            if (changed) SendGridMode(view);
+        }
+    }
+
+    // Size the browser's layout viewport and rasterize text at the resulting scale.
+    // A long feed has no useful total height. Fit one usable screen of the site.
+    private void FitViewport()
+    {
+        if (!browserReady || view == null || displayScale <= 0 || Width < 8 || Height < 8) return;
+        double zoom = 1;
+        Uri page;
+        if (gridMode && Uri.TryCreate(layoutUrl, UriKind.Absolute, out page)) {
+            string host = page.IdnHost.ToLowerInvariant();
+            int width = 360, height = 560;
+            switch (host) {
+                case "creator.douyin.com": case "creator.xiaohongshu.com":
+                case "member.bilibili.com": case "message.bilibili.com":
+                    width = 1280; height = 720; break;
+                case "www.bilibili.com": case "bilibili.com":
+                    width = 1160; height = 720; break;
+                case "x.com": case "www.x.com": case "twitter.com":
+                    height = 840; break;
+            }
+            width = Math.Max(width, requiredWidth);
+            zoom = Math.Max(0.25, Math.Min(1, Math.Min(Width / (displayScale * width), Height / (displayScale * height))));
+        }
+        // WebView2 uses the host-set default for Ctrl+0. Reapplying it on every
+        // layout pass would cancel the user's native Ctrl+wheel or key zoom.
+        if (Math.Abs(fittedZoom - zoom) > 0.001) {
+            view.ZoomFactor = zoom;
+            fittedZoom = zoom;
+        }
+    }
+
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        FitViewport();
     }
 
     private void SendGridMode(WebView2 browser)
@@ -95,11 +141,35 @@ public class MobilePage : Panel
             await core.AddScriptToExecuteOnDocumentCreatedAsync(GridInput.Value);
             if (!Current(browser)) return;
             core.DOMContentLoaded += delegate { SendGridMode(browser); };
+            core.SourceChanged += delegate {
+                if (!Current(browser)) return;
+                layoutUrl = core.Source;
+                requiredWidth = 0;
+                FitViewport();
+                SendGridMode(browser);
+            };
             core.WebMessageReceived += delegate(object sender, CoreWebView2WebMessageReceivedEventArgs e) {
-                if (!gridMode || !Current(browser) || !browser.Visible || GridWheel == null) return;
+                if (!Current(browser) || !browser.Visible) return;
                 string message = e.WebMessageAsJson;
-                if (message == "\"grid-next\"") GridWheel(1);
-                else if (message == "\"grid-previous\"") GridWheel(-1);
+                if (message == "\"account-active\"") {
+                    if (AccountActivated != null && FindForm() == Form.ActiveForm &&
+                        (browser.ContainsFocus || browser.RectangleToScreen(browser.ClientRectangle).Contains(Cursor.Position)))
+                        AccountActivated();
+                    return;
+                }
+                if (!gridMode) return;
+                const string widthPrefix = "\"grid-width:";
+                if (message.StartsWith(widthPrefix, StringComparison.Ordinal) &&
+                    message.Length <= widthPrefix.Length + 5 && e.Source == core.Source) {
+                    int measured;
+                    string digits = message.Substring(widthPrefix.Length, message.Length - widthPrefix.Length - 1);
+                    if (Math.Abs(browser.ZoomFactor-fittedZoom) < 0.01 &&
+                        int.TryParse(digits, out measured) && measured > requiredWidth && measured <= 1920) {
+                        requiredWidth = measured;
+                        FitViewport();
+                    }
+                } else if (GridWheel != null && message == "\"grid-next\"") GridWheel(1);
+                else if (GridWheel != null && message == "\"grid-previous\"") GridWheel(-1);
             };
             browserReady = true;
             if (Current(browser)) browser.CoreWebView2.Navigate(url);
@@ -117,7 +187,7 @@ public class MobilePage : Panel
         CoreWebView2 core = browser.CoreWebView2;
         core.IsMuted=Accounts.Get(account).Muted;
         core.Settings.IsStatusBarEnabled = false;
-        core.Settings.IsZoomControlEnabled = false;
+        core.Settings.IsZoomControlEnabled = true;
         core.Settings.IsPinchZoomEnabled = false;
         browser.ZoomFactor = 1.0;
         core.Settings.AreHostObjectsAllowed = false;
@@ -131,7 +201,12 @@ public class MobilePage : Panel
                 if (Current(browser)) Report("此链接需要外部应用");
                 return;
             }
-            if (Current(browser)) Report("加载中");
+            if (Current(browser)) {
+                layoutUrl = e.Uri;
+                requiredWidth = 0;
+                FitViewport();
+                Report("加载中");
+            }
         };
         core.NavigationCompleted += delegate(object sender, CoreWebView2NavigationCompletedEventArgs e)
         {
@@ -257,6 +332,7 @@ public class MobilePage : Panel
         }
     }
 
+    internal void FocusBrowser(){if(view!=null && view.CanFocus)view.Focus();}
     public void SetMuted(bool value){if(view!=null && view.CoreWebView2!=null)view.CoreWebView2.IsMuted=value;}
 
     public void ReloadPage()
@@ -270,6 +346,20 @@ public class MobilePage : Panel
         var core = view.CoreWebView2;
         if (core.CanGoBack) core.GoBack();
         else core.Navigate(homeUrl);
+    }
+
+    internal async Task<string> SelectedTextAsync()
+    {
+        var browser=view;
+        if(!browserReady || !Current(browser))throw new InvalidOperationException("请先打开账号网页并选中粉丝原文。");
+        string source=browser.CoreWebView2.Source;
+        string data=await browser.CoreWebView2.ExecuteScriptAsync(
+            "(()=>{let w=window;try{while(w.document.activeElement?.tagName==='IFRAME')w=w.document.activeElement.contentWindow;"+
+            "const s=w.getSelection();if(!s||s.isCollapsed)return '';"+
+            "if(w.document.activeElement?.matches('input,textarea,[contenteditable=true]'))return '';"+
+            "return s.toString().trim().slice(0,12001)}catch{return ''}})()");
+        if(!Current(browser) || source!=browser.CoreWebView2.Source)return "";
+        return json.Deserialize<string>(data)??"";
     }
 
     public async Task InsertTextAsync(string text)
@@ -299,6 +389,7 @@ public class MobilePage : Panel
     {
         foreach (Form popup in popups.ToArray()) popup.Close();
         browserReady = false;
+        fittedZoom = 0;
         environment = null;
         if (view == null) return;
         WebView2 old = view;
